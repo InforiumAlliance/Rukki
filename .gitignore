@@ -1,0 +1,88 @@
+# dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# builds / typescript
+dist/
+build/
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+
+# Next.js (apps/admin)
+.next/
+out/
+.next
+apps/admin/.next/
+apps/admin/out/
+.next/cache/
+.turbo/
+
+# Vite / other bundlers
+.cache/
+.parcel-cache/
+
+# secrets - NEVER commit (SEC-002)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+serviceAccount*.json
+firebase-adminsdk*.json
+**/credentials/
+secrets/
+# supabase / firebase local
+.supabase/
+.storage/
+
+# logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+*~
+
+# coverage / tests
+coverage/
+.nyc_output/
+junit.xml
+
+# firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
+firestore-debug.log*
+database-debug.log
+pubsub-debug.log
+.ui-debug.log
+firebase.json.bak
+
+# vercel
+.vercel/
+
+# misc / temp
+tmp/
+temp/
+.tmp/
+*.tmp
+*.temp
+.opencode/
+
+# infra / local
+infra/firebase/*.json
+!infra/firebase/firestore.rules
+!infra/firebase/firestore.indexes.json

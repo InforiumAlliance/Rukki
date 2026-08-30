@@ -1,0 +1,140 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import fastifyStatic from "@fastify/static";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { DomainEventCollector, InMemoryStores, type AppStores } from "@rukki/core";
+import { SessionManager } from "./session.js";
+import { registerAuthRoutes, type OAuthConfig } from "./routesAuth.js";
+import { registerGuildRoutes } from "./routesGuilds.js";
+import { registerConfigRoutes } from "./routesConfig.js";
+import { registerBillingRoutes } from "./routesBilling.js";
+import { registerAdminRoutes } from "./routesAdmin.js";
+import { registerAnalyzerRoutes } from "./routesAnalyzer.js";
+import { getDb } from "./firebase.js";
+
+export interface BuildOptions {
+  logger?: boolean;
+  oauth?: OAuthConfig;
+  botToken?: string | null;
+  sessionSecret?: string;
+  stores?: AppStores;
+}
+
+export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance> {
+  const logger = opts.logger ?? true;
+  const app = Fastify({
+    logger: logger
+      ? {
+          level: process.env.LOG_LEVEL ?? "info",
+          redact: {
+            paths: [
+              "req.headers.authorization",
+              "req.headers.cookie",
+              "*.botToken",
+              "*.razorpayKeySecret",
+              "*.webhookSecret",
+              "*.clientSecret",
+            ],
+            censor: "[REDACTED]",
+          },
+        }
+      : false,
+    genReqId: () => randomUUID(),
+    trustProxy: true,
+  });
+
+  app.get("/health", async () => {
+    const db = getDb();
+    return {
+      status: "ok",
+      service: "rukki-api",
+      firebase: db ? "connected" : "not_configured",
+      ts: Date.now(),
+    };
+  });
+
+  const sessions = opts.sessionSecret && opts.sessionSecret.length >= 32
+    ? new SessionManager(opts.sessionSecret)
+    : null;
+  registerAuthRoutes(app, opts.oauth ?? {
+    clientId: "",
+    clientSecret: "",
+    redirectUri: "",
+    botToken: null,
+    applicationId: null,
+    appBaseUrl: "http://localhost:8080",
+  }, sessions);
+  registerGuildRoutes(app, { botToken: opts.botToken ?? null });
+
+  const stores = opts.stores ?? new InMemoryStores();
+  const events = new DomainEventCollector();
+  registerConfigRoutes(app, {
+    stores,
+    events,
+    sessions: sessions ? { lookup: (c) => sessions.verifyCookie(c) } : null,
+  });
+  registerBillingRoutes(app, {
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET ?? null,
+    keyId: process.env.RAZORPAY_KEY_ID ?? null,
+    billing: stores.billing,
+  });
+  registerAdminRoutes(app, stores, events, process.env.ADMIN_API_TOKEN ?? null, opts.botToken ?? null);
+  registerAnalyzerRoutes(app, { stores, adminToken: process.env.ADMIN_API_TOKEN ?? null });
+
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "string" },
+    (req, body: string, done) => {
+      (req as unknown as { rawBody?: string }).rawBody = body;
+      try {
+        done(null, JSON.parse(body));
+      } catch (e) {
+        done(e as Error, undefined);
+      }
+    },
+  );
+
+  type RukkiHandle = { stores: AppStores; events: DomainEventCollector; sessions: SessionManager | null };
+  (app as unknown as { rukki: RukkiHandle }).rukki = { stores, events, sessions };
+
+  registerStaticSites(app);
+
+  return app;
+}
+
+function registerStaticSites(app: FastifyInstance): void {
+  const adminOut = resolve(process.cwd(), process.env.ADMIN_OUT_DIR ?? "apps/admin/out");
+
+  app.get("/", async (_req, reply) => reply.redirect("/admin/"));
+
+  if (existsSync(adminOut)) {
+    void app.register(fastifyStatic, { root: adminOut, prefix: "/admin/", index: ["index.html"] });
+    app.setNotFoundHandler((request, reply) => {
+      const wantsHtml = !(request.url.startsWith("/api") || request.url.startsWith("/auth") || request.url.startsWith("/webhooks"));
+      if (wantsHtml && request.method === "GET" && !request.url.startsWith("/admin")) {
+        return reply.redirect("/admin/");
+      }
+      if (wantsHtml && request.method === "GET") {
+        return reply.sendFile("index.html");
+      }
+      return reply.code(404).send({ error: "not_found" });
+    });
+  }
+}
+
+export function loadApiEnv(env: NodeJS.ProcessEnv = process.env): Required<Pick<BuildOptions, "oauth" | "botToken" | "sessionSecret">> & { port: number } {
+  return {
+    oauth: {
+      clientId: env.DISCORD_OAUTH_CLIENT_ID ?? "",
+      clientSecret: env.DISCORD_OAUTH_CLIENT_SECRET ?? "",
+      redirectUri: env.DISCORD_OAUTH_REDIRECT_URI ?? "",
+      botToken: env.DISCORD_BOT_TOKEN ?? null,
+      applicationId: env.DISCORD_APPLICATION_ID ?? null,
+      appBaseUrl: env.APP_BASE_URL ?? "http://localhost:8080",
+    },
+    botToken: env.DISCORD_BOT_TOKEN || null,
+    sessionSecret: env.SESSION_SECRET ?? "",
+    port: Number.parseInt(env.PORT ?? "8080", 10),
+  };
+}

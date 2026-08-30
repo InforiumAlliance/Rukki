@@ -1,0 +1,15 @@
+{
+  "name": "@rukki/firestore",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@rukki/core": "^0.1.0",
+    "@rukki/jobs": "*",
+    "@rukki/shared": "*",
+    "firebase-admin": "^12.0.0"
+  }
+}

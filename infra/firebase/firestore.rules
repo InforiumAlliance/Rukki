@@ -1,0 +1,66 @@
+rules_version = '2';
+
+// Rukki security rules v1 — tenant isolation by construction (PRD §20, SEC-001).
+// Clients may only read/write low-risk own-profile data.
+// All critical business records are backend-only (Admin SDK bypasses rules).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Application user profile: a signed-in user reads/updates their own doc,
+    // but cannot change identity linkage or status (server-managed fields).
+    match /users/{userId} {
+      allow get: if isSignedIn() && isSelf(userId);
+      allow list: if false;
+      allow create, delete: if false;
+      allow update: if isSignedIn() && isSelf(userId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+           .hasOnly(['displayName', 'updatedAt']);
+    }
+
+    // Guild-scoped business data: no client access at all in v1.
+    // Reads/writes go through the trusted API (Admin SDK).
+    match /discordGuilds/{guildId}       { allow read, write: if false; }
+    match /guildMembers/{docId}          { allow read, write: if false; }
+    match /botInstallations/{guildId}    { allow read, write: if false; }
+    match /guildConfigurations/{guildId} { allow read, write: if false; }
+    match /partnershipAds/{docId}        { allow read, write: if false; }
+    match /adVersions/{docId}            { allow read, write: if false; }
+    match /matchingRules/{guildId}       { allow read, write: if false; }
+    match /schedules/{guildId}           { allow read, write: if false; }
+    match /partnerCandidates/{docId}     { allow read, write: if false; }
+    match /partnerships/{docId}          { allow read, write: if false; }
+    match /deliveryAttempts/{docId}      { allow read, write: if false; }
+    match /usageLedger/{docId}           { allow read, write: if false; }
+    match /usageAggregates/{docId}       { allow read, write: if false; }
+    match /plans/{planId}                { allow read, write: if false; }
+    match /subscriptions/{docId}         { allow read, write: if false; }
+    match /entitlementSnapshots/{docId}  { allow read, write: if false; }
+    match /billingEvents/{docId}         { allow read, write: if false; }
+    match /aiConfigurations/{guildId}    { allow read, write: if false; }
+    match /activityAggregates/{docId}    { allow read, write: if false; }
+    match /analysisRuns/{docId}          { allow read, write: if false; }
+    match /recommendations/{docId}       { allow read, write: if false; }
+    match /notifications/{docId}         { allow read, write: if false; }
+    match /moderationCases/{docId}       { allow read, write: if false; }
+    match /adminUsers/{adminId}          { allow read, write: if false; }
+    match /adminAuditLogs/{docId}        { allow read, write: if false; }
+    match /featureFlags/{flagName}       { allow read, write: if false; }
+    match /jobQueue/{jobId}              { allow read, write: if false; }
+    match /jobLeases/{jobId}             { allow read, write: if false; }
+    match /nodeHeartbeats/{nodeId}       { allow read, write: if false; }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return request.auth.uid == userId;
+    }
+  }
+}

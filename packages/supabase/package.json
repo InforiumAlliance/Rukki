@@ -1,0 +1,19 @@
+{
+  "name": "@rukki/supabase",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "migrate:firestore": "tsx ./scripts/migrate.ts"
+  },
+  "dependencies": {
+    "@rukki/core": "^0.1.0",
+    "@rukki/firestore": "*",
+    "@rukki/jobs": "*",
+    "@rukki/shared": "*",
+    "@supabase/supabase-js": "^2.112.4"
+  }
+}
