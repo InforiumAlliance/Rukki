@@ -13,8 +13,6 @@ const nextConfig = IS_BUILD
       trailingSlash: true,
       eslint: { ignoreDuringBuilds: true },
       typescript: { ignoreBuildErrors: true },
-      // Next 15 + React 19 export prerenders _not-found with useContext — skip it
-      experimental: { ppr: false },
     }
   : {
       async rewrites() {
