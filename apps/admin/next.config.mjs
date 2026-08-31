@@ -9,6 +9,7 @@ const nextConfig = IS_BUILD
   ? {
       output: "export",
       basePath: "/admin",
+      assetPrefix: "/admin",
       images: { unoptimized: true },
       trailingSlash: true,
       eslint: { ignoreDuringBuilds: true },

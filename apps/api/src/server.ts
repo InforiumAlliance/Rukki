@@ -126,8 +126,11 @@ function registerStaticSites(app: FastifyInstance): void {
   if (adminOut && existsSync(adminOut)) {
     app.log.info({ adminOut }, "serving admin static");
     void app.register(fastifyStatic, { root: adminOut, prefix: "/admin/", index: ["index.html"] });
+    // Next export with basePath/assetPrefix bug: page chunk is requested at /_next/... without /admin prefix
+    // Serve it as fallback from the same out/_next dir
+    void app.register(fastifyStatic, { root: resolve(adminOut, "_next"), prefix: "/_next/", decorateReply: false });
     app.setNotFoundHandler((request, reply) => {
-      const wantsHtml = !(request.url.startsWith("/api") || request.url.startsWith("/auth") || request.url.startsWith("/webhooks"));
+      const wantsHtml = !(request.url.startsWith("/api") || request.url.startsWith("/auth") || request.url.startsWith("/webhooks") || request.url.startsWith("/_next"));
       if (wantsHtml && request.method === "GET" && !request.url.startsWith("/admin")) {
         return reply.redirect("/admin/");
       }
