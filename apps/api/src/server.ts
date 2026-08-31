@@ -1,7 +1,8 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { DomainEventCollector, InMemoryStores, type AppStores } from "@rukki/core";
 import { SessionManager } from "./session.js";
@@ -103,12 +104,27 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   return app;
 }
 
-function registerStaticSites(app: FastifyInstance): void {
-  const adminOut = resolve(process.cwd(), process.env.ADMIN_OUT_DIR ?? "apps/admin/out");
+function resolveAdminOut(): string | null {
+  const candidates = [
+    process.env.ADMIN_OUT_DIR ? resolve(process.cwd(), process.env.ADMIN_OUT_DIR) : null,
+    resolve(process.cwd(), "apps/admin/out"),
+    resolve(process.cwd(), "../admin/out"),
+    resolve(process.cwd(), "../../apps/admin/out"),
+    resolve(dirname(fileURLToPath(import.meta.url)), "../../admin/out"),
+    resolve("/opt/render/project/src/apps/admin/out"),
+  ].filter(Boolean) as string[];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
 
+function registerStaticSites(app: FastifyInstance): void {
   app.get("/", async (_req, reply) => reply.redirect("/admin/"));
 
-  if (existsSync(adminOut)) {
+  const adminOut = resolveAdminOut();
+  if (adminOut && existsSync(adminOut)) {
+    app.log.info({ adminOut }, "serving admin static");
     void app.register(fastifyStatic, { root: adminOut, prefix: "/admin/", index: ["index.html"] });
     app.setNotFoundHandler((request, reply) => {
       const wantsHtml = !(request.url.startsWith("/api") || request.url.startsWith("/auth") || request.url.startsWith("/webhooks"));
@@ -120,6 +136,8 @@ function registerStaticSites(app: FastifyInstance): void {
       }
       return reply.code(404).send({ error: "not_found" });
     });
+  } else {
+    app.log.warn({ tried: [process.env.ADMIN_OUT_DIR, process.cwd()], adminOut }, "admin static not found - /admin/ will 404");
   }
 }
 
