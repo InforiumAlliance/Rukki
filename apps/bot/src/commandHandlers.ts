@@ -99,13 +99,52 @@ function ephemeralWithButton(content: string): EphemeralResponse {
 function parseDays(raw: unknown): number[] | null {
   if (typeof raw !== "string") return null;
   const t = raw.trim().toLowerCase();
-  if (t === "everyday" || t === "daily" || t === "all") return [0, 1, 2, 3, 4, 5, 6];
-  if (t === "weekdays") return [1, 2, 3, 4, 5];
-  if (t === "weekends") return [0, 6];
-  const days = raw
-    .split(",")
-    .map((s) => DAY_NAMES.indexOf(s.trim().toLowerCase().slice(0, 3)))
-    .filter((i) => i >= 0);
+  if (t === "everyday" || t === "daily" || t === "all" || t === "every day") return [0, 1, 2, 3, 4, 5, 6];
+  if (t === "weekdays" || t === "weekday") return [1, 2, 3, 4, 5];
+  if (t === "weekends" || t === "weekend") return [0, 6];
+  const DAY_ALIASES: Record<string, number> = {
+    sun: 0,
+    sunday: 0,
+    su: 0,
+    mon: 1,
+    monday: 1,
+    mo: 1,
+    tue: 2,
+    tues: 2,
+    tuesday: 2,
+    tu: 2,
+    wed: 3,
+    weds: 3,
+    wednesday: 3,
+    we: 3,
+    thu: 4,
+    thur: 4,
+    thurs: 4,
+    thursday: 4,
+    thr: 4,
+    thru: 4,
+    fri: 5,
+    friday: 5,
+    fr: 5,
+    sat: 6,
+    saturday: 6,
+    sa: 6,
+  };
+  const parts = raw
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const days: number[] = [];
+  for (const p of parts) {
+    const key = p.toLowerCase();
+    let idx = DAY_ALIASES[key];
+    if (idx === undefined) {
+      let normalized = key.slice(0, 3);
+      if (normalized === "thr") normalized = "thu";
+      idx = DAY_ALIASES[normalized];
+    }
+    if (idx !== undefined) days.push(idx);
+  }
   return days.length > 0 ? [...new Set(days)].sort((a, b) => a - b) : null;
 }
 
