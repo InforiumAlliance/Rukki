@@ -117,8 +117,11 @@ export async function startBot(config: BotRuntimeConfig): Promise<{ worker: Work
   }
 
   if (config.botToken && config.gatewayEnabled) {
-    try {
-      if (config.applicationId) {
+    // Registration and gateway are decoupled — a 429 on registration must NOT kill the gateway.
+    // Cloudflare 1015 on Render shared egress IPs is common; we log and continue.
+    const skipRegister = process.env.SKIP_COMMAND_REGISTER === "1" || process.env.SKIP_COMMAND_REGISTER === "true";
+    if (config.applicationId && !skipRegister) {
+      try {
         const status = await registerSlashCommands({
           applicationId: config.applicationId,
           botToken: config.botToken!,
@@ -127,7 +130,28 @@ export async function startBot(config: BotRuntimeConfig): Promise<{ worker: Work
         console.info(
           `[bot] /rukki commands registered (${status})${process.env.DISCORD_GUILD_ID ? " to guild — updates are INSTANT." : " globally (may take up to an hour to appear)."}`,
         );
+      } catch (err) {
+        const isRateLimited = err instanceof Error && /failed \(429\)/.test(err.message);
+        const retryHint =
+          err instanceof Error && "retryAfterMs" in err && (err as { retryAfterMs: number | null }).retryAfterMs
+            ? ` — retry after ${Math.ceil(((err as { retryAfterMs: number }).retryAfterMs) / 1000)}s`
+            : "";
+        if (isRateLimited) {
+          console.warn(
+            `[bot] command registration rate-limited (429/1015)${retryHint} — skipping this startup, gateway will still connect. ` +
+              `Shared Render IPs get Cloudflare-banned easily. Set SKIP_COMMAND_REGISTER=1 and register via one-off deploy, ` +
+              `or set DISCORD_GUILD_ID for guild-scoped instant updates. Err: ${err instanceof Error ? err.message.slice(0, 400) : String(err)}`,
+          );
+        } else {
+          console.warn(
+            `[bot] command registration failed (non-fatal, gateway will still connect): ${err instanceof Error ? err.message.slice(0, 600) : String(err)}`,
+          );
+        }
       }
+    } else if (skipRegister) {
+      console.info("[bot] SKIP_COMMAND_REGISTER set — skipping command registration, connecting gateway only.");
+    }
+    try {
 
       const { createCommandHandlers } = await import("./commandHandlers.js");
       const { resolveStores } = await import("./storeFactory.js");

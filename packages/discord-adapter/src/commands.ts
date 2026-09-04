@@ -73,10 +73,35 @@ export const COMMAND_TREE = [
 ];
 
 export class CommandRegistrationError extends Error {
-  constructor(status: number, body: string) {
-    super(`Discord command registration failed (${status}): ${body}`);
+  status: number;
+  body: string;
+  retryAfterMs: number | null;
+  constructor(status: number, body: string, retryAfterMs: number | null = null) {
+    const hint =
+      status === 429
+        ? ` — rate limited${retryAfterMs ? `, retry after ${Math.ceil(retryAfterMs / 1000)}s` : ""}. Cloudflare 1015 means the egress IP (Render shared IP) is temporarily banned — do NOT retry aggressively.`
+        : "";
+    super(`Discord command registration failed (${status}): ${body.slice(0, 800)}${hint}`);
     this.name = "CommandRegistrationError";
+    this.status = status;
+    this.body = body;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryAfterMs(res: Response, body: string): number | null {
+  const header = res.headers.get("retry-after") ?? res.headers.get("Retry-After");
+  if (header) {
+    const n = Number(header);
+    if (Number.isFinite(n)) return n * 1000;
+  }
+  try {
+    const json = JSON.parse(body) as { retry_after?: number };
+    if (typeof json.retry_after === "number" && Number.isFinite(json.retry_after)) return Math.ceil(json.retry_after * 1000);
+  } catch {
+    // not JSON — ignore
+  }
+  return null;
 }
 
 export async function registerSlashCommands(input: {
@@ -103,7 +128,11 @@ export async function registerSlashCommands(input: {
     headers: { Authorization: `Bot ${input.botToken}`, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new CommandRegistrationError(res.status, await res.text());
+  if (!res.ok) {
+    const body = await res.text();
+    const retryAfterMs = res.status === 429 ? parseRetryAfterMs(res, body) : null;
+    throw new CommandRegistrationError(res.status, body, retryAfterMs);
+  }
   return res.status;
 }
 
