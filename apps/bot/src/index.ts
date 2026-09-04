@@ -10,16 +10,17 @@ async function bootstrap(): Promise<void> {
   const config = loadBotConfig();
   const { worker, gateway } = await startBot(config);
 
-  // If gateway was requested but didn't connect, keep process alive so
-  // gateway retry logic (gateway.ts) can recover. Worker timer + scanner are
-  // unref'd, so without this the process would exit 0 silently and `concurrently`
-  // would think bot succeeded while it's dead.
-  if (config.gatewayEnabled && config.botToken && !gateway) {
-    console.warn("[bot] gateway not connected on startup — will retry in background. Keeping process alive.");
+  // Worker timer + scanner are unref'd and gateway retry uses setTimeout,
+  // so without a ref'd handle the process would exit 0 silently and
+  // `concurrently` would think bot succeeded while it's dead.
+  // Keep a ref'd heartbeat whenever gateway is expected — gateway.ts will
+  // retry fetchGatewayUrl (1015) with backoff until Cloudflare ban lifts.
+  if (config.gatewayEnabled && config.botToken) {
+    if (!gateway) console.warn("[bot] gateway not connected on startup — will retry in background. Keeping process alive.");
     const keepAlive = setInterval(() => {
-      console.warn("[bot] still waiting for gateway...");
-    }, 30_000);
-    void keepAlive; // ref'd — prevents silent exit 0
+      // No-op heartbeat to keep event loop ref'd; gateway.ts logs its own retries
+    }, 60_000);
+    void keepAlive;
   }
 
   process.on("SIGINT", () => {

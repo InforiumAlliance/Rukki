@@ -31,17 +31,51 @@ export function buildHeartbeatPayload(lastSeq: number | null): GatewayPayload {
 }
 
 export class GatewayUrlError extends Error {
-  constructor(status: number, body: string) {
-    super(`Failed to fetch gateway URL (${status}): ${body}`);
+  status: number;
+  body: string;
+  retryAfterMs: number | null;
+  constructor(status: number, body: string, retryAfterMs: number | null = null) {
+    const hint =
+      status === 429
+        ? ` — rate limited${retryAfterMs ? `, retry after ${Math.ceil(retryAfterMs / 1000)}s` : ""}. Cloudflare 1015 means egress IP banned — back off, don't hammer.`
+        : "";
+    super(`Failed to fetch gateway URL (${status}): ${body.slice(0, 800)}${hint}`);
     this.name = "GatewayUrlError";
+    this.status = status;
+    this.body = body;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryAfterMsFromHeaders(res: Response): number | null {
+  const h = res.headers.get("retry-after") ?? res.headers.get("Retry-After");
+  if (h) {
+    const n = Number(h);
+    if (Number.isFinite(n)) return n * 1000;
+  }
+  return null;
 }
 
 export async function fetchGatewayUrl(botToken: string): Promise<string> {
   const res = await fetch(`${DISCORD_API_BASE}/gateway/bot`, {
     headers: { Authorization: `Bot ${botToken}` },
   });
-  if (!res.ok) throw new GatewayUrlError(res.status, await res.text());
+  if (!res.ok) {
+    const body = await res.text();
+    let retryAfterMs: number | null = null;
+    if (res.status === 429) {
+      retryAfterMs = parseRetryAfterMsFromHeaders(res);
+      if (retryAfterMs === null) {
+        try {
+          const j = JSON.parse(body) as { retry_after?: number };
+          if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) retryAfterMs = Math.ceil(j.retry_after * 1000);
+        } catch {}
+      }
+      // Cloudflare 1015 has no Retry-After — default to 60s
+      if (retryAfterMs === null) retryAfterMs = 60_000;
+    }
+    throw new GatewayUrlError(res.status, body, retryAfterMs);
+  }
   const json = (await res.json()) as { url: string };
   return json.url;
 }
@@ -68,15 +102,44 @@ export function connectGateway(opts: GatewayOptions): { handle: Promise<GatewayH
   let lastSeq: number | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let backoffMs = 1000;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const handle: GatewayHandle = {
     close() {
       closedByUs = true;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (retryTimer) clearTimeout(retryTimer);
     },
   };
 
   const handleObj = { handle };
+
+  function scheduleReconnect(delayMs: number): void {
+    if (closedByUs) return;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connectWithBackoff();
+    }, delayMs);
+  }
+
+  async function connectWithBackoff(): Promise<void> {
+    if (closedByUs) return;
+    try {
+      await connectOnce();
+      backoffMs = 1000;
+    } catch (err) {
+      const retryAfter = err instanceof GatewayUrlError ? err.retryAfterMs : null;
+      const delay = retryAfter ?? backoffMs;
+      opts.onError?.(err);
+      if (!closedByUs) {
+        const nextDelay = retryAfter ?? Math.min(backoffMs * 2, 60_000);
+        if (!retryAfter) backoffMs = nextDelay;
+        else backoffMs = Math.min(Math.max(backoffMs * 2, delay), 60_000);
+        scheduleReconnect(delay);
+      }
+    }
+  }
 
   async function connectOnce(): Promise<WSLike> {
     const url = await fetchGatewayUrl(opts.token);
@@ -132,9 +195,7 @@ export function connectGateway(opts: GatewayOptions): { handle: Promise<GatewayH
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         if (closedByUs) return;
         opts.onError?.(new Error(`gateway closed (identified=${identified}); retrying in ${backoffMs}ms`));
-        setTimeout(() => {
-          void connectOnce().catch((e) => opts.onError?.(e));
-        }, backoffMs);
+        scheduleReconnect(backoffMs);
         backoffMs = Math.min(backoffMs * 2, 60_000);
       };
 
@@ -150,14 +211,7 @@ export function connectGateway(opts: GatewayOptions): { handle: Promise<GatewayH
   } as GatewayHandle;
 
   const promise = (async () => {
-    try {
-      await connectOnce();
-    } catch (err) {
-      opts.onError?.(err);
-      setTimeout(() => {
-        void connectOnce().catch((e) => opts.onError?.(e));
-      }, backoffMs);
-    }
+    await connectWithBackoff();
     return handleObj.handle;
   })();
 
