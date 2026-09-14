@@ -34,16 +34,19 @@ async function executeJob(job: StoredJob, opts: WorkerLoopOptions): Promise<void
         // Single job now carries count in partnershipId `count:N` so N unique
         // partnerships run in one go (usedPartnerIds prevents duplicate partners).
         // Fallback to schedule.count for old jobs where partnershipId is null.
+        const clampCount = (n: unknown): number | null => {
+          const v = typeof n === "number" ? n : Number.parseInt(String(n ?? ""), 10);
+          if (!Number.isFinite(v)) return null;
+          return Math.max(1, Math.min(50, Math.trunc(v)));
+        };
         let runCount = 1;
         if (job.partnershipId && job.partnershipId.startsWith("count:")) {
-          const n = Number.parseInt(job.partnershipId.slice(6), 10);
-          if (Number.isFinite(n)) runCount = Math.max(1, Math.min(50, Math.trunc(n)));
+          runCount = clampCount(job.partnershipId.slice(6)) ?? 1;
         } else {
           try {
             const sched = await stores.schedules.get(guildId);
-            if (sched && typeof (sched as { count?: number }).count === "number") {
-              runCount = Math.max(1, Math.min(50, Math.trunc((sched as { count: number }).count)));
-            }
+            const c = (sched as { count?: number } | null)?.count;
+            if (typeof c === "number") runCount = clampCount(c) ?? 1;
           } catch {
             // keep default 1
           }

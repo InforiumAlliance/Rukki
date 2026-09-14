@@ -100,7 +100,7 @@ describe("adminRun — real two-way delivery", () => {
     const result = await runPartnershipsNow(stores, "g-a", 2, { poster });
     expect(result.completed).toHaveLength(2);
 
-    const cycle = "2026-08";
+    const cycle = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, "0")}`;
     for (const partner of ["g-b", "g-c"]) {
       const s = await quota.summary(partner, cycle, 50);
       expect(s.consumed).toBe(0);
@@ -112,6 +112,49 @@ describe("adminRun — real two-way delivery", () => {
     const seeker = await quota.summary("g-a", cycle, 50);
     expect(seeker.consumed).toBe(2);
     expect(seeker.remaining).toBe(48);
+  });
+
+  it("never exceeds the requested count and never repeats a partner (count > candidates)", async () => {
+    // Regression: ordering 20 with plentiful credits must NOT drain all
+    // credits, and the same server must never be partnered twice.
+    const poster: AdPoster = async () => ({ ok: true, messageId: `msg_${Math.random()}`, errorCode: null, retryable: false });
+    const { QuotaService } = await import("../src/quota.js");
+    const quota = new QuotaService(stores.quotaLedger);
+    const cycle = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, "0")}`;
+
+    const result = await runPartnershipsNow(stores, "g-a", 20, { poster });
+
+    // Only 2 unique candidates exist (g-b, g-c) — must stop there.
+    expect(result.requested).toBe(20);
+    expect(result.completed.length).toBeLessThanOrEqual(2);
+    const ids = result.completed.map((c) => c.partnerGuildId);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(result.stoppedReason).toBe("no_candidates");
+
+    const summary = await quota.summary("g-a", cycle, 50);
+    expect(summary.consumed).toBe(result.completed.length);
+    // Credits must NOT be drained: 50 - completed, not 0.
+    expect(summary.remaining).toBe(50 - result.completed.length);
+  });
+
+  it("caps partnerships at remaining credits (never drains more than requested)", async () => {
+    // Free plan: 5 allowance, no entitlement snapshots seeded.
+    const poster: AdPoster = async () => ({ ok: true, messageId: `msg_${Math.random()}`, errorCode: null, retryable: false });
+    const { QuotaService } = await import("../src/quota.js");
+    const quota = new QuotaService(stores.quotaLedger);
+    const cycle = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, "0")}`;
+
+    const result = await runPartnershipsNow(stores, "g-a", 20, { poster });
+
+    expect(result.requested).toBe(20);
+    // min(remaining=5, unique candidates=2) binds here.
+    expect(result.completed.length).toBeLessThanOrEqual(5);
+    const ids = result.completed.map((c) => c.partnerGuildId);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    const summary = await quota.summary("g-a", cycle, 5);
+    expect(summary.consumed).toBe(result.completed.length);
+    expect(summary.consumed).toBeLessThanOrEqual(5);
   });
 
   it("does not consume credits when delivery fails on one side, but still attempts the other", async () => {

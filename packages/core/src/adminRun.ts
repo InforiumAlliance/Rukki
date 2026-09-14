@@ -224,6 +224,10 @@ export async function runPartnershipsNow(
   const { profiles, guildNames, adsByGuild, configByGuild } = await buildProfilesForAllGuilds(stores);
   const seekerProfile = profiles.get(seekerGuildId);
 
+  // Normalize first so every result (including early exits) reports the
+  // sanitized request instead of a raw/NaN/huge caller value.
+  const normalizedRequested = Number.isFinite(count) ? Math.max(1, Math.min(50, Math.floor(count))) : 1;
+
   const base = (
     completed: CompletedPair[],
     failed: FailedPair[],
@@ -231,7 +235,7 @@ export async function runPartnershipsNow(
     stoppedReason: PartnershipRunResult["stoppedReason"],
     message: string,
   ): PartnershipRunResult => ({
-    requested: count,
+    requested: normalizedRequested,
     started,
     completed,
     failed,
@@ -256,26 +260,70 @@ export async function runPartnershipsNow(
     // keep default free allowance
   }
 
+  // This is the HARD cap for this run — the loop below can never exceed it,
+  // no matter how many credits remain.
+  const requested = normalizedRequested;
+
+  const openingBalance = await quota.summary(seekerGuildId, currentCycle(), seekerAllowance);
+  if (openingBalance.remaining <= 0) {
+    return base(
+      [],
+      [],
+      0,
+      "quota_exhausted",
+      `⛔ Insufficient credits: this server has 0 credits left (${openingBalance.consumed}/${openingBalance.granted} used). Use /rukki usage to check, or upgrade with /rukki upgrade. Resets 1st next month UTC.`,
+    );
+  }
+  // Never attempt more partnerships than the user asked for AND never more
+  // than the credits actually remaining. This single bound fixes the
+  // "ordered N but drained all credits" overrun.
+  const max = Math.min(requested, openingBalance.remaining);
+
+  // Seed with every server this guild has EVER partnered with so a run can
+  // never partner the same server twice — even when requested count exceeds
+  // the number of unique eligible candidates. In-run successes/failures are
+  // added to the same set below.
   const usedPartnerIds = new Set<string>();
+  try {
+    const history = await stores.partnerships.listByGuild(seekerGuildId);
+    for (const p of history) {
+      const other = p.guildAId === seekerGuildId ? p.guildBId : p.guildAId;
+      if (other) usedPartnerIds.add(other);
+    }
+  } catch {
+    // history lookup must never block a run — in-run dedup still applies
+  }
+
   const completed: CompletedPair[] = [];
   const failed: FailedPair[] = [];
   let started = 0;
-  const max = Math.max(0, Math.min(50, Math.floor(count)));
+
+  const noCandidates = (): PartnershipRunResult =>
+    base(
+      completed,
+      failed,
+      started,
+      "no_candidates",
+      started + failed.length > 0
+        ? `Done ${completed.length} of ${requested} requested (${usedPartnerIds.size} unique server(s) already partnered — will not repeat a server). Stopped early: no more eligible partner servers left.`
+        : "Cannot start: no other eligible partner servers found (already-partnered servers are never repeated).",
+    );
 
   for (let i = 0; i < max; i++) {
+    // Re-check every iteration: a concurrent run may have consumed credits.
+    // Stop instead of overspending.
     const balance = await quota.summary(seekerGuildId, currentCycle(), seekerAllowance);
     if (balance.remaining <= 0) {
-      const prefix = started === 0 && max > 0 ? "⛔ Insufficient credits: " : "";
       const suffix =
         started > 0
-          ? ` Only ${started} of ${max} could run — insufficient credits for the remaining ${max - started}.`
+          ? ` Only ${started} of ${requested} requested could run — insufficient credits for the rest.`
           : "";
       return base(
         completed,
         failed,
         started,
         "quota_exhausted",
-        `${prefix}Stopped after ${started} of ${max}: this server has 0 credits left (${balance.consumed}/${balance.granted} used).${suffix} Use /rukki usage to check, or upgrade with /rukki upgrade. Resets 1st next month UTC.`,
+        `Stopped after ${started} of ${requested} requested: this server has 0 credits left (${balance.consumed}/${balance.granted} used).${suffix} Use /rukki usage to check, or upgrade with /rukki upgrade. Resets 1st next month UTC.`,
       );
     }
 
@@ -286,19 +334,16 @@ export async function runPartnershipsNow(
       return cfg != null && adsByGuild.has(p.guildId);
     });
     if (candidates.length === 0) {
-      return base(
-        completed,
-        failed,
-        started,
-        "no_candidates",
-        started + failed.length > 0
-          ? `Done ${completed.length} of ${max}. Stopped early: no more eligible partner servers left.`
-          : "Cannot start: no other eligible partner servers found.",
-      );
+      return noCandidates();
     }
 
     const outcome = await service.runMatching(seekerGuildId, seekerProfile, candidates);
-    if (!outcome) break;
+    if (!outcome) return noCandidates();
+    // Defensive: matching must never hand back an already-used partner.
+    // If it does (stale profiles, concurrent run), skip it without spending.
+    if (usedPartnerIds.has(outcome.partnerGuildId)) {
+      return noCandidates();
+    }
 
     const partnerName = guildNames.get(outcome.partnerGuildId) ?? outcome.partnerGuildId;
     const partnerAd = adsByGuild.get(outcome.partnerGuildId)!;
@@ -372,7 +417,19 @@ export async function runPartnershipsNow(
   if (parts.length === 0) parts.push("Nothing could be started.");
   if (!poster) parts.push("(Bot token not configured on API — recorded only, no messages were sent to Discord.)");
 
-  return base(completed, failed, started, started >= max ? null : "no_candidates", parts.join("\n"));
+  // The run fulfilled the request only when successes reach the requested
+  // count. Anything less means we stopped early (quota cap or no unique
+  // candidates left) — report it instead of silent success.
+  if (started >= requested) {
+    return base(completed, failed, started, null, parts.join("\n"));
+  }
+  if (failed.length === 0 && completed.length === max && max < requested) {
+    parts.push(
+      `Note: stopped at ${completed.length} of ${requested} requested — credit limit reached. No extra credits were used and no server was partnered twice.`,
+    );
+    return base(completed, failed, started, "quota_exhausted", parts.join("\n"));
+  }
+  return base(completed, failed, started, "no_candidates", parts.join("\n"));
 }
 
 function currentCycle(): string {
